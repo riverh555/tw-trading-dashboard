@@ -9,13 +9,20 @@ import taishinSdk from 'taishin-sdk';
 import { WebSocketClient } from '@fugle/marketdata';
 import { config } from '../config.mjs';
 import { getSecret } from '../secrets.mjs';
-import { DataError } from './common.mjs';
+import { DataError, fetchJSON, limiter, httpError, addDays } from './common.mjs';
+import { streamEvent } from './fugle.mjs';
 
 const LABEL = '台新證券';
 const TW_TZ = 'Asia/Taipei';
 const { TaishinSDK } = taishinSdk;
 // 台新即時行情 WebSocket（版本段由 client 自行補上，最終為 wss://fubon-api.fugle.tw/marketdata/v1.0/stock/streaming）
 const WS_BASE = 'wss://fubon-api.fugle.tw/marketdata';
+// 串流引擎（lib/stream.mjs）用原生 WebSocket 連線，需要含版本段的完整網址
+const STREAM_WS = 'wss://fubon-api.fugle.tw/marketdata/v1.0/stock/streaming';
+// REST 行情（Fugle 相容端點，Bearer token 授權）：分 K、逐筆、五檔快照、指數
+const REST_BASE = 'https://api.fugle.tw/marketdata/v1.0/stock';
+const restQueue = limiter(150);
+const hmOf = iso => /T(\d{2}:\d{2})/.exec(String(iso))?.[1] || null;
 // 等待授權／首筆 aggregate 的逾時（毫秒）
 const AUTH_TIMEOUT = 10000;
 const FIRST_AGG_TIMEOUT = 10000;
@@ -139,6 +146,34 @@ async function connect(loginPassword, certPass, opts = {}) {
   lastLoginFailAt = 0;
   resetStream();
   return acc;
+}
+
+// 以儲存的帳密確保已登入（供 REST 與串流金鑰使用）；回傳目前的 Bearer token
+async function ensureLogin() {
+  const password = await getSecret('taishin', 'TAISHIN_PASSWORD');
+  const certPass = await getSecret('taishinCert', 'TAISHIN_CERT_PASS');
+  await connect(password, certPass);
+  return lastToken;
+}
+
+// 串流引擎的金鑰：登入後回傳 Bearer token（引擎以 spec.auth(token) 送出授權訊息）
+async function streamKey() {
+  return ensureLogin();
+}
+
+// REST 行情查詢（Fugle 相容端點）：Bearer token 授權；token 過期（401）時清登入快取重登入一次
+async function restGet(path, ctx) {
+  await ensureLogin();
+  const call = () => restQueue(() => fetchJSON(REST_BASE + path, { headers: { Authorization: `Bearer ${lastToken}` }, signal: ctx?.signal, label: LABEL }), ctx || {});
+  let r = await call();
+  if (r.status === 401) {
+    sdk = null; lastCreds = null; lastToken = null;
+    await ensureLogin();
+    r = await call();
+  }
+  if (r.status === 404) return null;
+  if (!r.ok) throw httpError(LABEL, r.status, r.body?.message);
+  return r.body;
 }
 
 // 斷開並清除 WebSocket 狀態（token 換了、授權失敗時重建；aggregate 快取保留，當日最後價仍可用）
@@ -318,8 +353,65 @@ export { tsMs, toSnapshot, errText, nativeErrText };
 export default {
   id: 'taishin', name: '台新證券', site: 'https://www.tssco.com.tw/', docs: 'https://ml-fugle-api.tssco.com.tw/FugleSDK/docs/trading/prepare',
   markets: ['TW'], key: 'required', keyEnv: 'TAISHIN_PASSWORD', interval: 1000,
-  caps: { snapshot: 1 }, snapshotMode: 'symbols',
+  caps: { snapshot: 1, intraday: 1, stream: 1 }, snapshotMode: 'symbols',
+  // 盤中即時推播（WebSocket，Fugle 相容協定）：完整模式訂閱逐筆成交＋1 分 K＋五檔（每檔 3 個訂閱），精簡模式只訂閱聚合行情（每檔 1 個）。
+  // 授權用登入取得的 Bearer token（streamKey 先登入）；訂閱上限為保守值，實機依帳號授權調整。
+  stream: {
+    url: STREAM_WS,
+    plans: { taishin: { limit: 300, connections: 1, perMinute: 600 } },
+    plan: () => 'taishin',
+    channels: { full: ['trades', 'candles', 'books'], lite: ['aggregates'], book: ['books'] },
+    auth: () => ({ event: 'auth', data: { token: lastToken } }),
+    subscribe: (symbols, channel = 'aggregates') => ({ event: 'subscribe', data: { channel, symbols } }),
+    unsubscribe: ids => ({ event: 'unsubscribe', data: { ids } }),
+    batch: 50,
+    parse: streamEvent,
+  },
+  streamKey,
   isLive, warmup,
+  // 當沖監控的歷史資料：今天以前最近幾個交易日的 1 分 K（與富果相同作法，來源標示 taishin）
+  async streamHistory(id, date, ctx) {
+    const body = await restGet(`/historical/candles/${id}?timeframe=1&from=${addDays(date, -14)}&to=${addDays(date, -1)}&sort=asc&fields=open,high,low,close,volume`, ctx);
+    const dayOf = time => new Date(time + 8 * 3600e3).toISOString().slice(0, 10);
+    const rows = (body?.data || []).map(c => ({ time: Date.parse(c.date), o: c.open, h: c.high, l: c.low, c: c.close, v: c.volume })).filter(b => Number.isFinite(b.time) && dayOf(b.time) < date);
+    const keep = new Set([...new Set(rows.map(b => dayOf(b.time)))].sort().slice(-3));
+    return { minutes: rows.filter(b => keep.has(dayOf(b.time))), source: 'taishin' };
+  },
+  // 個股即時明細：報價（五檔、累計量、均價）、最近 40 筆成交、當日 1 分 K
+  async quoteDetail(id, ctx) {
+    const quote = await restGet(`/intraday/quote/${id}`, ctx), trades = await restGet(`/intraday/trades/${id}?limit=40`, ctx), candles = await restGet(`/intraday/candles/${id}?timeframe=1`, ctx);
+    return { quote, trades: trades?.data || [], candles: candles?.data || [] };
+  },
+  // 指數（加權 IX0001、櫃買 IX0043）：報價與當日 1 分 K；日 K 走歷史 API
+  async indexDetail(symbol, ctx) {
+    const quote = await restGet(`/intraday/quote/${symbol}`, ctx), candles = await restGet(`/intraday/candles/${symbol}?timeframe=1`, ctx);
+    return { quote, candles: candles?.data || [] };
+  },
+  async indexDaily(symbol, from, to, ctx) {
+    const body = await restGet(`/historical/candles/${symbol}?timeframe=D&from=${from}&to=${to}&sort=asc&fields=open,high,low,close,volume,turnover`, ctx);
+    return (body?.data || []).filter(c => c.close > 0).map(c => [c.date, c.open, c.high, c.low, c.close, c.turnover ?? c.volume ?? 0]);
+  },
+  // 斷線重連後補資料：最新報價與當日 1 分 K
+  async streamBackfill(id, ctx) {
+    const quote = await restGet(`/intraday/quote/${id}`, ctx), candles = await restGet(`/intraday/candles/${id}?timeframe=1`, ctx);
+    return { quote, candles: candles?.data || [] };
+  },
+  // 當日全部逐筆成交（每頁最多 500 筆，依時間由舊到新）→ 與推播相同格式的成交事件
+  async streamTrades(id, ctx) {
+    const out = [];
+    for (let offset = 0; offset < 200000; offset += 500) {
+      const body = await restGet(`/intraday/trades/${id}?limit=500&offset=${offset}&sort=asc`, ctx), rows = body?.data || [];
+      for (const d of rows) out.push(streamEvent({ event: 'data', channel: 'trades', data: { ...d, symbol: id } }));
+      if (rows.length < 500) break;
+    }
+    return out.filter(Boolean);
+  },
+  // 分 K：今天用盤中 API，過去日期用歷史 API；成交量單位為張
+  intraday: async (id, date, ctx) => {
+    const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Taipei' });
+    const body = date === today ? await restGet(`/intraday/candles/${id}?timeframe=1`, ctx) : await restGet(`/historical/candles/${id}?timeframe=1&from=${date}&to=${date}&sort=asc`, ctx);
+    return (body?.data || []).filter(c => String(c.date).startsWith(date) && c.close > 0).map(c => [hmOf(c.date), c.open, c.high, c.low, c.close, c.volume]).filter(r => r[0]);
+  },
   async validate(key, certPassArg) {
     const password = key || await getSecret('taishin', 'TAISHIN_PASSWORD');
     // 設定頁送出的憑證密碼優先：先驗證、後儲存的流程下，儲存的舊值在第一次設定時是空的

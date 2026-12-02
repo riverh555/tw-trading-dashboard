@@ -32,7 +32,7 @@
 
 資料源不支援的功能會自動隱藏或改用研究名單的本機資料（例如沒有全市場單日行情時，熱浪圖以研究族群為範圍）。
 
-盤中即時快照可來自 FinMind Sponsor、富果付費方案或台新證券（Nova API）。台新證券以 Node.js SDK（`taishin-sdk`）逐檔行情查詢，需在「資料與設定 → 資料來源」填寫身分證字號、憑證檔案（.pfx）、登入密碼與憑證密碼，電腦需安裝 Node.js（見[資料來源與設定](docs/features/settings.md)）。
+盤中即時快照可來自 FinMind Sponsor、富果付費方案或台新證券（Nova API）。台新證券以 Node.js SDK（`taishin-sdk`）取得即時報價、即時推播（逐筆／分 K／五檔）與分 K，需在「資料與設定 → 資料來源」填寫身分證字號、憑證檔案（.pfx）、登入密碼與憑證密碼，電腦需安裝 Node.js（見[資料來源與設定](docs/features/settings.md)）。
 
 ## 資料位置
 

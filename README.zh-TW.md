@@ -201,7 +201,7 @@ iPhone 需 iOS 16.4 以上，並從主畫面開啟衡析才能收到推播。
 | [證交所／櫃買開放資料](https://openapi.twse.com.tw) | 台股 | 免 | 股票清單、交易日曆、日 K、全市場單日行情、法人（全市場逐日）、本益比、月營收 |
 | [FinMind](https://finmindtrade.com) | 台股 | 免費／Sponsor | 日 K 與還原股價、法人、營收、本益比、新聞、個股股權分散、期貨、融資；**Sponsor** 另有盤中即時快照、分 K、全市場資料與新聞、券商分點（依個股或依分點查詢）、全市場股權分散表、當沖盤前資料 |
 | [富果 Fugle](https://developer.fugle.tw) | 台股 | 免費／付費 | 日 K（含還原）、分 K；盤中雷達、自訂提醒與當沖監控用的 WebSocket 即時推播（訂閱數：基本 5、開發者 300、進階 2,000） |
-| [台新證券](https://ml-fugle-api.tssco.com.tw/FugleSDK/docs/trading/prepare) | 台股 | 台新帳號＋行情認證 | 盤中即時報價（Nova API 經 Node.js SDK 取得；填寫身分證字號、憑證檔案、登入密碼與憑證密碼） |
+| [台新證券](https://ml-fugle-api.tssco.com.tw/FugleSDK/docs/trading/prepare) | 台股 | 台新帳號＋行情認證 | 盤中即時報價、即時推播（逐筆／分 K／五檔）與分 K（Nova API 經 Node.js SDK 取得；填寫身分證字號、憑證檔案、登入密碼與憑證密碼） |
 | [Twelve Data](https://twelvedata.com) | 12 個市場 | 免費／付費 | 股票清單、日 K、即時報價、分 K |
 | [Alpha Vantage](https://www.alphavantage.co) | 美、英、加、德、印 | 免費／付費 | 日 K、報價、新聞情緒、本益比、季營收 |
 

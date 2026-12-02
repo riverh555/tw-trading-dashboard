@@ -272,8 +272,20 @@ function streamPlanNow(p,dtReady=true){
   return{planId,plan,full,channels,ids,total:all.length,slots,extra,groups:groups.map((symbols,i)=>({symbols,channels,extra:{symbols:ex[i]||[],channels:book}}))};
 }
 async function streamTick(){
-  const p=data.pick('stream');
+  let p=data.pick('stream');
+  // 台新優先（與快照路由一致）：台新已設定時先用台新推播，讓即時看盤吃台新；登入失敗時下方退回原來源
+  if(data.taishinFirst?.('stream'))p=PROVIDERS.taishin;
   if(settings.monitor===false||!feedWindow()||!p){if(stream){stream.close();stream=null;}if(bookRec){const r=bookRec;bookRec=null;r.close();}streamState={...streamState,connected:false,provider:p?.id||null};return;}
+  // 新建連線前先取得金鑰（台新需先登入取 Bearer token）；台新登入失敗時退回下一個推播來源，不讓即時功能整體停擺
+  let streamKeyVal=null;
+  if(!stream||streamState.provider!==p.id){
+    try{streamKeyVal=p.streamKey?await p.streamKey():await getSecret(p.id,p.keyEnv);}catch{streamKeyVal=null;}
+    if(!streamKeyVal){
+      const fb=data.pickExcept?.('stream',p.id);
+      if(fb&&fb.id!==p.id){p=fb;try{streamKeyVal=p.streamKey?await p.streamKey():await getSecret(p.id,p.keyEnv);}catch{streamKeyVal=null;}}
+    }
+    if(!streamKeyVal){if(stream){stream.close();stream=null;}streamState={...streamState,connected:false,provider:p?.id||null,error:''};return;}
+  }
   bookPrepare(today());
   // 當沖引擎建立失敗時不影響推播：改用精簡模式（聚合行情）讓雷達與看板照常運作
   let dtReady=false,dtError='';
@@ -285,9 +297,8 @@ async function streamTick(){
   streamState={...streamState,dtError};
   const meta={provider:p.id,mode:plan.full?'full':'lite',plan:plan.planId,limit:plan.plan.limit,perMinute:plan.plan.perMinute,total:plan.total};
   if(!stream){
-    const key=await getSecret(p.id,p.keyEnv);if(!key)return;
     streamState={...meta,connected:false,symbols:plan.ids.length,subscribed:0,expected:plan.ids.length*plan.channels.length,lastAt:0,alive:0,error:'',since:0,resumed:0,connections:[]};
-    stream=createStreamPool({spec:p.stream,key,market:M(),groups:plan.groups,flushMs:500,onEvents:onStreamEvents,onEvent:ev=>{onBookEvent(ev);if(ev.kind==='book'&&subscribedIds.has(ev.id))dt?.engine.ingest([ev]);
+    stream=createStreamPool({spec:p.stream,key:streamKeyVal,market:M(),groups:plan.groups,flushMs:500,onEvents:onStreamEvents,onEvent:ev=>{onBookEvent(ev);if(ev.kind==='book'&&subscribedIds.has(ev.id))dt?.engine.ingest([ev]);
       // SSE：五檔（book 或帶五檔的聚合行情）與逐筆成交直接扇出，不經當沖引擎
       if(ev.kind==='book'||ev.book){const bp=bookPayload(ev);if(bp)sseHub.broadcast('book',bp,{id:ev.id});}
       else if(ev.kind==='trade'){const tp=tapePayload(ev);if(tp)sseHub.broadcast('tape',tp,{id:ev.id});}

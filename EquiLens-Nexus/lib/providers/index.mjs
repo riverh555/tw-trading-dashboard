@@ -63,23 +63,41 @@ async function call(cap, args, opts) {
 
 // 台新即時連線中（已啟用＋有金鑰＋WS 即時）時，盤中即時報價優先用台新；否則維持原本的 pick
 const taishinSnapshotLive = () => enabledProviders().includes(taishin) && hasKey(taishin) && taishin.isLive();
+// 台新已設定（已啟用＋有金鑰＋支援該能力）、且使用者未指定其他優先來源時，該能力優先用台新（分 K 用 REST，不需 WS 先連線）
+const taishinFirst = cap => { const prefer = config().providers.prefer?.[cap]; return enabledProviders().includes(taishin) && hasKey(taishin) && supports(taishin, cap) && (!prefer || prefer === 'taishin'); };
 // 盤中即時報價實際會用哪個來源（與 data.snapshot 的路由一致）：台新即時連線中 → 台新；
 // 否則排除台新後的 pick（沒有其他來源時才用台新）。mode／limit／source 都以此為準，避免計畫與實際來源不一致。
 const snapshotPick = () => taishinSnapshotLive() ? taishin : (pickExcept('snapshot', 'taishin') || pick('snapshot'));
+// 即時推播實際會用哪個來源（與 server streamTick 的台新優先一致）：台新已設定 → 台新；否則排除台新後的 pick
+const streamPick = () => taishinFirst('stream') ? taishin : (pickExcept('stream', 'taishin') || pick('stream'));
+// 串流 REST 補資料：用 streamPick 的來源執行；台新失敗時退回下一個來源（不重試台新）。不支援該方法回傳 null。
+async function streamRest(method, args, opts) {
+  const p = streamPick();
+  if (!p?.[method]) return null;
+  try {
+    return await p[method](...args, await ctxOf(p, opts));
+  } catch (e) {
+    if (p.id === 'taishin') {
+      const fb = pickExcept('stream', 'taishin');
+      if (fb?.[method]) return fb[method](...args, await ctxOf(fb, opts));
+    }
+    throw e;
+  }
+}
 
 export const data = {
-  pick, has, source: cap => cap === 'snapshot' ? (snapshotPick()?.id || null) : (pick(cap)?.id || null),
+  pick, pickExcept, has, taishinFirst, source: cap => cap === 'snapshot' ? (snapshotPick()?.id || null) : cap === 'stream' ? (streamPick()?.id || null) : cap === 'intraday' && taishinFirst('intraday') ? 'taishin' : (pick(cap)?.id || null),
   snapshotMode: () => snapshotPick()?.snapshotMode || null,
   snapshotLimit: () => { const p = snapshotPick(); return p ? (p.snapshotLimit?.(providerInfo()[p.id]) ?? null) : null; },
-  // 即時推播的補資料（REST）：由提供推播的資料源執行
-  streamBackfill: async (id, opts) => { const p = pick('stream'); if (!p?.streamBackfill) return null; return p.streamBackfill(id, await ctxOf(p, opts)); },
-  streamHistory: async (id, date, opts) => { const p = pick('stream'); if (!p?.streamHistory) throw new DataError('即時資料源不支援歷史分 K'); return p.streamHistory(id, date, await ctxOf(p, opts)); },
+  // 即時推播的補資料（REST）：由提供推播的資料源執行（台新優先，與 streamTick 一致）
+  streamBackfill: (id, opts) => streamRest('streamBackfill', [id], opts),
+  streamHistory: async (id, date, opts) => { const r = await streamRest('streamHistory', [id, date], opts); if (r == null) throw new DataError('即時資料源不支援歷史分 K'); return r; },
   // 當日全部逐筆成交（REST，五檔錄製器收盤後補齊只錄五檔的股票）
-  // 個股即時明細與指數（由提供推播的資料源執行，目前為富果）
-  streamQuote: async (id, opts) => { const p = pick('stream'); if (!p?.quoteDetail) return null; return p.quoteDetail(id, await ctxOf(p, opts)); },
-  indexDetail: async (symbol, opts) => { const p = pick('stream'); if (!p?.indexDetail) return null; return p.indexDetail(symbol, await ctxOf(p, opts)); },
-  indexDaily: async (symbol, from, to, opts) => { const p = pick('stream'); if (!p?.indexDaily) return null; return p.indexDaily(symbol, from, to, await ctxOf(p, opts)); },
-  streamTrades: async (id, opts) => { const p = pick('stream'); if (!p?.streamTrades) return null; return p.streamTrades(id, await ctxOf(p, opts)); },
+  // 個股即時明細與指數（由提供推播的資料源執行）
+  streamQuote: (id, opts) => streamRest('quoteDetail', [id], opts),
+  indexDetail: (symbol, opts) => streamRest('indexDetail', [symbol], opts),
+  indexDaily: (symbol, from, to, opts) => streamRest('indexDaily', [symbol, from, to], opts),
+  streamTrades: (id, opts) => streamRest('streamTrades', [id], opts),
   universe: (opts) => call('universe', [], opts),
   // 交易日曆；沒有支援的資料源時以平日代替（假日由「當天沒有行情」判斷）
   calendar: async (from, opts) => has('calendar') ? call('calendar', [from], opts) : weekdays(from || addDays(new Date().toISOString().slice(0, 10), -400), addDays(new Date().toISOString().slice(0, 10), 7)),
@@ -107,7 +125,22 @@ export const data = {
     if (fb) return fb.snapshot(ids, await ctxOf(fb, opts));
     return call('snapshot', [ids], opts);
   },
-  intraday: (id, date, opts) => call('intraday', [id, date], opts),
+  intraday: async (id, date, opts) => {
+    // 台新已設定時優先用台新分 K（與快照路由一致，讓即時看盤 K 線吃台新）；失敗或無資料時退回排除台新的來源
+    if (taishinFirst('intraday')) {
+      try {
+        const rows = await taishin.intraday(id, date, await ctxOf(taishin, opts));
+        if (rows?.length) return rows;
+        const fb = pickExcept('intraday', 'taishin');
+        return fb ? fb.intraday(id, date, await ctxOf(fb, opts)) : rows;
+      } catch (e) {
+        const fb = pickExcept('intraday', 'taishin');
+        if (fb) return fb.intraday(id, date, await ctxOf(fb, opts));
+        throw e;
+      }
+    }
+    return call('intraday', [id, date], opts);
+  },
   dayTrade: (date, opts) => call('dayTrade', [date], opts),
   news: (id, date, opts) => call('news', [id, date], opts),
   marketNews: (date, opts) => call('marketNews', [date], opts),

@@ -3183,7 +3183,7 @@
  "台新證券（Nova API）：台股盤中即時報價，需先完成台新數位 API 線上簽署與行情認證；填寫身分證字號、登入密碼與憑證（.pfx）檔密碼。": "Taishin Securities (Nova API): Taiwan intraday real-time quotes; complete the Taishin digital API online signing and quote authentication, then fill in the account (ID number), login password and certificate (.pfx) password.",
  "憑證密碼": "Certificate password",
  "憑證檔案路徑（.pfx）": "Certificate file path (.pfx)",
- "首次使用需完成台新數位 API 線上簽署與行情認證；尚未開通 API 者，登入時 SDK 會自動執行 API 認證。": "First use: complete the Taishin digital API online signing and quote authentication; users who have not opened the API yet run the API authentication automatically during login.",
+ "首次使用需完成台新數位 API 線上簽署與行情認證；尚未開通 API 者，登入時由衡析呼叫 API 認證。": "First use: complete the Taishin digital API online signing and quote authentication; for users who have not opened the API yet, Nexus calls the API authentication during login.",
  "台新證券": "Taishin Securities",
  "登入密碼": "Login password",
  "台新證券登入密碼": "Taishin login password",
