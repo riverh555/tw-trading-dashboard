@@ -38,9 +38,9 @@
 
 台新證券提供 **Nova API**（台新行情 Web API／WebSocket），衡析改以 Node.js SDK（`taishin-sdk`）直接取得台股盤中即時報價：
 
-- 需完成台新數位 API 線上簽署與行情認證；尚未開通 API 者，首次登入時 SDK 會自動執行 `registerApiAuth` 程式認證。
+- 需完成台新數位 API 線上簽署與行情認證；尚未開通 API 者，首次登入時由衡析呼叫 `registerApiAuth` 完成程式認證。
 - 「資料與設定 → 資料來源」的台新證券欄位排成三列：第一列 `證券帳號`（身分證字號）與 `登入密碼`（台新證券登入密碼），第二列 `憑證檔案路徑`（憑證 e 管家匯出的 .pfx 檔路徑），第三列 `憑證密碼`（.pfx 憑證密碼）與「驗證並儲存」按鈕；標籤置於輸入框左側，尺寸比照其他資料源的金鑰欄位。登入密碼以 provider 金鑰加密保存，帳號與憑證路徑存於 `.local/config.json`。
-- 登入、API 認證與行情連線由 `EquiLens-Nexus/lib/providers/taishin.mjs` 經由 `taishin-sdk` 處理（Node.js 原生語言綁定，含 REST 行情查詢）。
+- 登入、API 認證與行情連線由 `EquiLens-Nexus/lib/providers/taishin.mjs` 經由 `taishin-sdk` 處理（Node.js 原生語言綁定）；即時報價經 WebSocket aggregates 頻道取得。
 - 只提供盤中即時報價（熱浪圖、時光機、雷達、自訂提醒、當沖的盤中快照）；日 K、籌碼與新聞仍由其他資料源提供。
 
 ## 切換市場
